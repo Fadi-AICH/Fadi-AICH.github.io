@@ -39,7 +39,7 @@ The challenge combined two properties of the browser. Data survived between visi
 
 <figure class="case-evidence">
 <a href="/assets/img/reapers-mark/overview.webp"><img src="/assets/img/reapers-mark/overview.webp" width="1520" height="725" loading="lazy" alt="Six stages of the browser visit with the impact highlighted below"></a>
-<figcaption><strong>Figure 6</strong> · The result crossed a file boundary inside the bot’s container. The browser process retained its original permissions.</figcaption>
+<figcaption><strong>Figure 6</strong> · The result came from a file outside the browser profile. The browser process retained its original permissions.</figcaption>
 </figure>
 
 <div class="case-note"><strong>Contents</strong>
@@ -62,14 +62,20 @@ The challenge combined two properties of the browser. Data survived between visi
 ## 02 · Challenge overview
 {: #rm-2 }
 
+> “It guards one soul it has sworn never to read. But every hunt leaves a scar in its memory, and scars can be opened.”
+
 Reaper’s Mark gave me one input, a URL. A bot called RedHacker opened the submitted page in headless Firefox, stayed for roughly ten seconds and disappeared. The objective was to recover a protected file. The only hint was that the browser remembered something after the visit ended.
 
 I split the problem into three questions. What survived from one visit to the next? Which observations belonged to the current visit? And how could I tell that a value came from the protected file rather than from the page itself?
 
 <figure class="case-evidence">
 <a href="/assets/img/reapers-mark/challenge.webp"><img src="/assets/img/reapers-mark/challenge.webp" width="1440" height="640" alt="Reaper’s Mark challenge page with the RedReaper crest, a URL field and the Unleash button"></a>
-<figcaption><strong>Figure 1</strong> · The web finale as I saw it. The challenge called each visit a hunt and queued one hunt at a time.</figcaption>
+<figcaption><strong>Figure 0</strong> · The live challenge page at 00:29 UTC. The DORMANT indicator below the crest showed that no hunt was queued.</figcaption>
 </figure>
+
+### The interface
+
+The challenge called each visit a *hunt* and the submitted URL a *mark*. The **Unleash** button submitted a mark. The status display answered a different question, whether the bot was already busy. A successful submission alone gave me no reason to assume Firefox had loaded the page.
 
 ### Operating constraints
 
@@ -79,11 +85,16 @@ I split the problem into three questions. What survived from one visit to the ne
 | About ten seconds per visit | The browser could close before the last network event arrived. |
 | No interactive desktop | The runner and collector had to establish what the browser had done. |
 | Persistent profile | An earlier visit could affect the interpretation of a later result. |
+| HTTP 429 | Rapid submissions were rate-limited. A rejected request did not count as a completed hunt. |
+
+### Instance lifetime
+
+CTFd created the instance on demand and stopped it after a fixed window. A **503** response saying “This instance is not running” indicated that the container had stopped. After a restart I could still see earlier profile state.
 
 ## 03 · Environment and lab reconstruction
 {: #rm-3 }
 
-I worked from an x86-64 Parrot Linux host. The local lab used a separate Firefox profile, a Python HTTP service bound to loopback and a temporary HTTPS tunnel. I kept the access log separate from the request bodies so I could distinguish a connection from a successful return of data.
+I worked from an x86-64 Parrot Linux host. The local lab used a separate Firefox profile, a Python HTTP service bound to loopback and a temporary Cloudflare tunnel. I kept the access log separate from the request bodies so I could distinguish a connection from a successful return of data.
 
 The bot reported Firefox 138. My local environment ran Firefox 153 ESR. That difference affected how much weight I could give a local test. I could use the workstation to study the profile and inspect the saved data, but I couldn’t reproduce the same browser behavior there.
 
@@ -98,7 +109,7 @@ The distinction between acceptance and execution mattered. A successful submissi
 
 ### What the local tests could establish
 
-The local browser was useful for comparing ordinary navigation, cached responses and the files Firefox retained after closing a page. The important negative result came when I tried to reproduce the disclosure. The newer browser kept the information out of the error. I used the local observations to interpret profile behavior and the competition logs to establish what happened on the bot.
+The local browser was useful for comparing ordinary navigation, cached responses and the files Firefox retained after closing a page. The important negative result came when I tried to reproduce the disclosure. The same page produced ordinary load events on the local browser. The reference error visible in the challenge never appeared there. I used the local observations to interpret profile behavior and the competition logs to establish what happened on the bot.
 
 ## 04 · Observing the bot
 {: #rm-4 }
@@ -107,9 +118,18 @@ The local browser was useful for comparing ordinary navigation, cached responses
 
 RedHacker used two pieces of state to describe its workload. One indicated whether the bot was visiting a page. The other counted pending jobs. A queue depth of zero could coexist with an active visit, so I recorded both fields. That distinction also mattered at shutdown.
 
+A run could end in three visibly different ways. A rejected submission never entered the queue. An accepted job could complete without a message reaching the collector. And a successful visit could leave both a request and a body. My early measurements showed why it was worth keeping the full sequence instead of a single success column.
+
 ### 4.2 · The Firefox profile
 
 The profile contained browser preferences, container metadata, local databases and cached files. They had different lifetimes. A browser window disappearing after ten seconds told me very little about which files remained on disk.
+
+| Profile component | What I found |
+| --- | --- |
+| Preferences | A collection of settings written by Firefox |
+| Container metadata | Separate identities associated with browser storage |
+| Cache and extensions | Browser-managed directories that appeared outside the site database |
+| IndexedDB | Site data that persisted beyond the lifetime of the page |
 
 ### 4.3 · The first false lead
 
@@ -133,12 +153,12 @@ I separated the sequence into events observed by the runner, the collector, the 
 
 <figure class="case-evidence">
 <a href="/assets/img/reapers-mark/sequence.webp"><img src="/assets/img/reapers-mark/sequence.webp" width="1520" height="912" loading="lazy" alt="Sequence diagram showing the runner, collector, API, browser and profile disk"></a>
-<figcaption><strong>Figure 4</strong> · Each column represents a separate source of evidence. The final return to the collector is the event I checked against the saved body.</figcaption>
+<figcaption><strong>Figure 4</strong> · Each column represents a separate source of evidence. I matched the final return to the collector against the saved body.</figcaption>
 </figure>
 
 ### 5.3 · Error isolation in Firefox
 
-[Mozilla’s advisory for CVE-2025-5263](https://www.mozilla.org/en-US/security/advisories/mfsa2025-42/#CVE-2025-5263) describes a failure to isolate script errors from web content. The challenge browser exposed a name in a reference error. The value carried information about the protected file. The local browser did not expose the same information.
+[Mozilla’s advisory for CVE-2025-5263](https://www.mozilla.org/en-US/security/advisories/mfsa2025-42/#CVE-2025-5263) describes a failure to isolate script errors from web content. The challenge browser exposed a name in a reference error. The value carried information about the protected file. A plain failure would have told me only that a script had failed. Here, the error itself contained text that the page should never have received. The local browser did not expose the same information.
 
 <figure class="case-evidence">
 <a href="/assets/img/reapers-mark/encoding.webp"><img src="/assets/img/reapers-mark/encoding.webp" width="1520" height="655" loading="lazy" alt="Data representation diagram showing 52 bytes, 26 code units and the recovered length"></a>
@@ -148,6 +168,8 @@ I separated the sequence into events observed by the runner, the collector, the 
 ### 5.4 · Delivery limits
 
 The runner could finish normally even when a response was missing. During earlier trials, bursts of requests through the tunnel left gaps in the collector log. I treated any trial with a missing body as inconclusive. For the successful run, the access log and the saved body agreed.
+
+The ten-second window set an upper bound on what I could observe. On the final visit, the first activity appeared four seconds after submission. The body arrived a second later, well before the browser closed. The later disk timestamp belonged to my workstation.
 
 ### 5.5 · The decoy
 
@@ -173,14 +195,14 @@ During the evening session I found data from an earlier visit. Later I recorded 
 At 23:54 UTC I confirmed that the profile still contained earlier state. Four intervening visits helped explain the mismatch between job numbers and browser contexts. By the start of hunt 40 the bot was idle and there were no pending jobs.
 
 <figure class="case-evidence">
-<a href="/assets/img/reapers-mark/runner.webp"><img src="/assets/img/reapers-mark/runner.webp" width="1480" height="213" loading="lazy" alt="Runner output with the initial idle status and timestamps for hunt 40"></a>
+<a href="/assets/img/reapers-mark/runner.webp"><img src="/assets/img/reapers-mark/runner.webp" width="680" height="213" loading="lazy" alt="Runner output with the initial idle status and timestamps for hunt 40"></a>
 <figcaption><strong>Evidence 1</strong> · The runner recorded submission at 23:57:56, activity at 23:58:00 and a local save at 23:58:14 UTC.</figcaption>
 </figure>
 
 I compared the runner timestamps with the collector’s access log. The first request identified the browser context associated with the visit. A second record contained the result. That gave me two distinct observations within the same five-second interval.
 
 <figure class="case-evidence">
-<a href="/assets/img/reapers-mark/collector.webp"><img src="/assets/img/reapers-mark/collector.webp" width="1480" height="282" loading="lazy" alt="Collector output for the winning visit showing two activity records"></a>
+<a href="/assets/img/reapers-mark/collector.webp"><img src="/assets/img/reapers-mark/collector.webp" width="680" height="282" loading="lazy" alt="Collector output for the winning visit showing two activity records"></a>
 <figcaption><strong>Evidence 2</strong> · The collector independently recorded activity for context 40. I checked the saved body separately before accepting the answer.</figcaption>
 </figure>
 
@@ -192,7 +214,7 @@ I compared the runner timestamps with the collector’s access log. The first re
 There were two plausible-looking strings in the logs. The decoy occupied 58 bytes. The candidate answer occupied 52. I compared the raw byte counts before relying on how either string looked in a terminal.
 
 <figure class="case-evidence">
-<a href="/assets/img/reapers-mark/result.webp"><img src="/assets/img/reapers-mark/result.webp" width="1320" height="167" loading="lazy" alt="Terminal capture showing a 52-byte result and the flag label"></a>
+<a href="/assets/img/reapers-mark/result.webp"><img src="/assets/img/reapers-mark/result.webp" width="680" height="167" loading="lazy" alt="Terminal capture showing a 52-byte result and the flag label"></a>
 <figcaption><strong>Evidence 3</strong> · The length and competition prefix matched. The next check was whether a separate reading produced identical bytes.</figcaption>
 </figure>
 
@@ -203,7 +225,7 @@ My first reading came from the live run. I then used a separate decoder against 
 <div class="case-note"><strong>Recovered flag</strong><br><code>RxR{</code><span role="img" aria-label="Redacted" style="display:inline-block;width:7ch;height:.95em;background:#000;border:1px solid #555;border-radius:2px;vertical-align:middle"></span><code>}</code> · 52 bytes · no padding or trailing newline</div>
 
 <figure class="case-evidence">
-<a href="/assets/img/reapers-mark/verify.webp"><img src="/assets/img/reapers-mark/verify.webp" width="1480" height="374" loading="lazy" alt="Two decoder records showing a 58-byte decoy and a 52-byte answer"></a>
+<a href="/assets/img/reapers-mark/verify.webp"><img src="/assets/img/reapers-mark/verify.webp" width="680" height="374" loading="lazy" alt="Two decoder records showing a 58-byte decoy and a 52-byte answer"></a>
 <figcaption><strong>Evidence 4</strong> · The same decoder recovered two different lengths and two different contents. Only the second value matched the answer recorded during the visit.</figcaption>
 </figure>
 
@@ -237,6 +259,12 @@ In this instance, a page visit exposed data from a local file readable by the br
 
 The file was outside the profile and inside the container. The browser could read it under its existing account. I found no evidence of a container escape, host compromise or privilege escalation. The recovered text also had a particular representation. The same result cannot be assumed for long files or data with incompatible characters.
 
+### Why the deployment mattered
+
+The bot opened submissions automatically. An ordinary browser user might decide whether to follow a link, but this service made navigation its entire job. The persistent profile also connected visits that appeared independent to anyone using the queue.
+
+For a service that renders untrusted pages, the first question I would ask is what the browser account can read. A mounted configuration file, a service token or session data could be exposed if the process can access it. The competition demonstrated disclosure of the challenge file. I have no evidence that any of those other classes of data were read.
+
 ## 10 · Remediation
 {: #rm-10 }
 
@@ -248,6 +276,7 @@ Mozilla included the fix in [Firefox 139](https://www.mozilla.org/en-US/security
 
 | Control | What it changes |
 | --- | --- |
+| Restrict navigation to HTTP and HTTPS | Keeps local file navigation outside the job’s allowed behavior. |
 | Give each visit a disposable profile | A later job starts without the previous visitor’s state. |
 | Discard the browser container after each job | A completed job leaves no running browser behind. |
 | Use a read-only root with isolated temporary storage | Limits changes outside the working directory. |
@@ -257,7 +286,7 @@ Mozilla included the fix in [Firefox 139](https://www.mozilla.org/en-US/security
 
 ### Detection
 
-For a URL review service, I would investigate a local file navigation during an ordinary web visit. I would also correlate script failures with unexpected outbound requests from the same job. The job ID and browser version matter because several visits can pass through the same network address.
+For a URL review service, I would investigate a local file navigation during an ordinary web visit. I would look for unusual growth in site storage followed by reads from a later job, then correlate script failures with unexpected outbound requests from the same job. The job ID and browser version matter because several visits can pass through the same network address.
 
 ## 11 · Timeline
 {: #rm-11 }
@@ -311,16 +340,18 @@ The last part of the solve was deciding which result to trust. I saved the misle
 
 | Record | Role in the investigation |
 | --- | --- |
-| Challenge HTML and response headers | Original interface and service behavior |
+| Challenge HTML and response headers (`chal_index.html`, `hdr.txt`) | Original interface and service behavior |
 | First client and later runner revisions | Job order and visit timing |
-| Temporary tunnel log | Availability of the route to the collector |
-| Local HTTP and Firefox logs | Browser comparisons, caching and profile experiments |
+| Temporary tunnel log (`cf.log`) | Availability of the route to the collector |
+| Local HTTP and Firefox logs (`localtest/http.log`, `ffA.log`, `ffB.log`) | Browser comparisons, caching and profile experiments |
 | Earlier and final server revisions | Which test configuration each visit used |
 | Trial configuration | Which observations belonged to each run |
-| Collector access log | Request arrival times and browser context |
-| Request body log | Returned data used for the second reading |
-| Winning capture | The result isolated from hunt 40 |
+| Collector access log (`access4.log`) | Request arrival times and browser context |
+| Request body log (`post4.log`) | Returned data used for the second reading |
+| Winning capture (`hitv7_p5_40.txt`) | The result isolated from hunt 40 |
 | Decoder and rendered captures | Byte comparison and visual evidence |
+
+The logs from before 23:31 UTC document earlier experiments. I did not repeat those trials during the final session. The evidence for the solve comes from the runner output, collector records and saved result for hunt 40.
 
 ## Appendices
 {: #rm-14 }
@@ -339,7 +370,7 @@ I kept the test inputs associated with each run. That made it possible to compar
 
 ### D · Decoder
 
-The offline comparison preserved the original length before formatting text for display. The 58-byte instruction and 52-byte answer provided separate test cases. The second reading agreed with the live observation.
+The decoder displayed the length of each byte sequence before removing any terminal nulls for display. The 58-byte instruction and 52-byte answer provided separate test cases. The second reading agreed with the live observation.
 
 ### E · Final capture
 
@@ -359,6 +390,8 @@ The offline comparison preserved the original length before formatting text for 
 - [CWE-346 · Origin Validation Error](https://cwe.mitre.org/data/definitions/346.html) · Background on validating the origin of data.
 
 ## Competition result
+
+I completed the challenge on the dedicated competition instance using its submission interface. After recording the idle state, I shut down the collector and temporary tunnel.
 
 <figure class="case-evidence">
 <a href="/assets/img/reapers-mark/standings.webp"><img src="/assets/img/reapers-mark/standings.webp" width="1485" height="859" loading="lazy" alt="RedHacker team page showing IngeniA in first place with 1,500 points and FadiX as captain"></a>
