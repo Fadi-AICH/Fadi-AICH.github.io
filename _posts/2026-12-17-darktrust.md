@@ -36,9 +36,7 @@ excerpt: "I had the user flag before I ever saw a Windows desktop. My DarkTrust 
 
 I had the user flag before I ever saw a Windows desktop. When I finally signed in over Remote Desktop, Windows greeted me with a diagnostic data prompt and a warning that I wasn’t an administrator. The account in that session was different from the one that had read the first flag.
 
-That distinction explains most of my DarkTrust run. I’ve kept the screenshots in order. Short black bars replace private values. The public version describes the results without publishing exploit code or reusable commands.
-
-<div class="case-note"><strong>Two runs, two evidence records.</strong> The original walkthrough records both flags. On the refreshed instance I confirmed the user flag again. The separate assessment ends before a second SYSTEM result, so the final transcript below belongs to the original run.</div>
+The key to understanding this machine was tracking which account performed each action. The web application, the remote desktop and the final process all ran under different identities.
 
 ## 01 · Reconnaissance
 
@@ -64,9 +62,9 @@ The site used HTTP/2. My service inventory and the browser capture answered diff
 
 My first session ran under the IIS application pool identity. I checked which account Windows had assigned to the process and recorded the result before moving on.
 
-The walkthrough identifies the affected component as ASP.NET session handling. The important result was the Windows identity recorded in the returned session. It belonged to the application pool, which meant I could now see what the web service itself could read.
+The initial access involved ASP.NET session handling. The Windows identity in the returned session established which files the web service could read.
 
-The service account could read the user flag from its own desktop. I recorded it here, before the remote login.
+The service account could read the user flag from its own desktop.
 
 <div class="dt-line"><b>USER FLAG</b> <span role="img" aria-label="Redacted" style="display:inline-block;width:7ch;height:.95em;background:#000;border:1px solid #555;border-radius:2px;vertical-align:middle"></span> Captured · confirmed on refresh</div>
 
@@ -98,14 +96,14 @@ I captured the session again once I had an interactive PowerShell prompt. Both i
 
 <figure class="case-evidence">
 <a href="/assets/img/darktrust/session.webp"><img src="/assets/img/darktrust/session.webp" width="943" height="532" loading="lazy" alt="The same Server Core menu with two PowerShell prompts at the bottom and the command blacked out"></a>
-<figcaption>04 · The PowerShell prompts are visible at the lower left. I covered the account path and command in the image itself.</figcaption>
+<figcaption>04 · The PowerShell prompts are visible at the lower left. The session still belonged to the standard user.</figcaption>
 </figure>
 
 ## 06 · Privilege escalation
 
-The next result in my notes was a successful file operation in a protected Windows directory. The Windows servicing component reported success, even though the interactive session still had the standard-user warning. I kept those observations separate. A successful operation by a service didn’t make the signed-in user an administrator.
+The first sign of a privilege change was a successful file operation in a protected Windows directory. The Windows servicing component reported success, even though the interactive session still had the standard-user warning. I kept those observations separate. A successful operation by a service didn’t make the signed-in user an administrator.
 
-My original notes record two separate observations here. Component-Based Servicing reported that the copy completed. Later, a Windows Management Instrumentation process loaded the library. The first event documented a file change. The second explained why I was seeing activity under a service identity.
+Component-Based Servicing reported that the copy completed. Later, a Windows Management Instrumentation process loaded the library. The first event documented a file change. The second explained why I was seeing activity under a service identity.
 
 The next session identified itself as <strong>NT AUTHORITY&#92;NETWORK SERVICE</strong>. That was the first evidence that execution had moved out of the interactive account. I still needed to confirm the identity of the final process.
 
@@ -115,35 +113,35 @@ The final transcript identified the process as **NT AUTHORITY&#92;SYSTEM**. I re
 
 <figure class="case-evidence">
 <a href="/assets/img/darktrust/proof.webp"><img src="/assets/img/darktrust/proof.webp" width="1042" height="336" loading="lazy" alt="Windows console transcript with the identity NT AUTHORITY SYSTEM visible in green and commands and flag blacked out"></a>
-<figcaption>05 · The final transcript from my report. Compare the green identity line with the standard-user warning in figure 3.</figcaption>
+<figcaption>05 · The green identity line confirms SYSTEM. The earlier SConfig warning applied to the interactive user.</figcaption>
 </figure>
 
 <div class="dt-line"><b>ROOT FLAG</b> <span role="img" aria-label="Redacted" style="display:inline-block;width:7ch;height:.95em;background:#000;border:1px solid #555;border-radius:2px;vertical-align:middle"></span> Captured · original run</div>
 
 ## Reading the evidence across both runs
 
-| Milestone | Original walkthrough | Refreshed assessment |
+| Milestone | First run | Refreshed instance |
 | --- | --- | --- |
 | IIS and RDP | Two services recorded | Both observed again |
 | User objective | Flag captured | Flag captured again |
-| Interactive session | Server Core screenshots | Prior evidence referenced |
+| Interactive session | Server Core screenshots | No new capture |
 | SYSTEM and root | Transcript and flag recorded | No second capture |
 
-I kept the service inventory, command output and RDP screenshots separate from the executable files in the evidence directory. The assessment recorded SHA-256 hashes so I could identify the files later. An executable on disk doesn’t prove it ran. That’s why the transcript matters more than the list of tools.
+I kept the service inventory, command output and RDP screenshots separate from the executable files in the evidence directory. I recorded SHA-256 hashes so I could identify the files later. An executable on disk doesn’t prove it ran. That’s why the transcript matters more than the list of tools.
 
 ## Tools and evidence
 
 | Tool | What I used it for |
 | --- | --- |
 | Nmap | Service inventory |
-| WinSCP | Source of the saved session in the report |
+| WinSCP | Stored connection profile |
 | FreeRDP | Interactive Windows session |
 | Xvfb and xdotool | Running and capturing the remote desktop from my headless Kali environment |
 | SConfig and PowerShell | Recording the Windows edition, session context and final identity |
 
 ## What I learned
 
-**Record the account with each flag.** My notes would have been misleading if I had associated the first flag with the user in the RDP screenshots. I had already collected it under the web identity.
+**Record the account with each flag.** The web identity could read the first flag before the RDP user signed in. The session screenshots alone would have attributed that flag to the wrong account.
 
 **Treat a saved session like a password.** The web application could read data belonging to another account. I would restrict access to transfer profiles, remove saved passwords and rotate the exposed credential.
 
@@ -154,7 +152,3 @@ I kept the service inventory, command output and RDP screenshots separate from t
 1. **IIS and .NET Framework.** Review the installed security updates and verify the application pool can read only the files the site needs.
 2. **Remote access.** Limit RDP to the management network, retain Network Level Authentication and require a second factor where available.
 3. **Windows services.** Review servicing permissions and unexpected library changes in protected directories. Compare service account privileges with what each service actually needs.
-
-## Report notes
-
-I wrote this up as **FadiX** on 17 December 2026. The five figures come from my illustrated DarkTrust report. The last figure is an excerpt from the captured transcript. I compared the seven-page walkthrough with the separate five-page assessment when labeling the refreshed run.
